@@ -1,0 +1,89 @@
+name: horta
+
+on:
+  issues:
+    types: [opened]
+  schedule:
+    - cron: "37 */6 * * *"
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - "horta/**"
+      - ".github/workflows/horta.yml"
+
+permissions: {}
+
+env:
+  GH_TOKEN: ${{ github.token }}
+
+jobs:
+  atende:
+    if: github.event_name == 'issues'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      issues: write
+    # uma fila por issue, senão o GitHub guarda só a última da espera e some com o plantio dos outros
+    concurrency:
+      group: horta-atende-${{ github.event.issue.number }}
+      cancel-in-progress: false
+    outputs:
+      mudou: ${{ steps.balcao.outputs.mudou }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      # o título da issue só é lido em Python, do arquivo do evento
+      - id: balcao
+        run: python -m horta atende
+
+  desenha:
+    needs: atende
+    if: ${{ !cancelled() && (needs.atende.result == 'skipped' || needs.atende.outputs.mudou == 'sim') }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+      issues: read
+    # aqui pode sobrar só o último da fila, porque cada desenho lê todas as issues
+    concurrency:
+      group: horta-desenha
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - run: python -m pip install --only-binary=pillow pillow==13.0.0
+      - run: python -m horta desenha "$RUNNER_TEMP/colheita"
+      - name: publica na branch colheita
+        run: |
+          cd "$RUNNER_TEMP/colheita"
+          for nome in roca canteiro canteiro-cel; do
+            test -s "$nome-dia.svg"
+            test -s "$nome-noite.svg"
+          done
+          gh auth setup-git
+          git init -q -b colheita
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -- *.svg
+          git commit -q -m "Colheita do dia"
+          git push --force "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY.git" colheita
+
+  # o GitHub desliga agendamento de repositório público parado há 60 dias
+  acorda:
+    if: github.event_name == 'schedule'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      actions: write
+    steps:
+      - run: gh api --method PUT "repos/$GITHUB_REPOSITORY/actions/workflows/horta.yml/enable"
